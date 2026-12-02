@@ -8,7 +8,7 @@ description: >
   GLB/3D-DXF exports and reference renders, elevations and section, a sun & daylight report, opens the model in Blender, optional Blender video.
   Supports two-storey houses and style presets from reference photos.
 metadata:
-  version: "1.12.2"
+  version: "1.13.0"
 ---
 
 # Floor plan → 2D plan (approval) → 3D model → Blender → video
@@ -34,9 +34,9 @@ Every change, at any point, goes back to a new 2D plan `v<n+1>` and its stop. Ne
 ## Files
 Paths are relative to this skill's base directory. `validate-plan` and `drone-video` reuse these scripts.
 - `scripts/setup_workspace.sh`: workspace setup (copies the textures, checks dependencies; downloads nothing). `scripts/web/three/`: bundled three.js r187 (WebGPU build + addons) for the local tests; `scripts/web/models/`: CC0 furniture models the page loads from `models/`.
-- `scripts/cloud/`: `pdf2dxf.py`, `extract3d.py`, `masks.py`, `masks2.py` (inputs); `validate_layout.py`, `plan2d.py`, `plan2d_simple.py`, `storey_filter.py` (plan + QA); `build_page.py`, `export.js`, `tris2dxf.py`, `elevations.py`, `sun_report.py`, `style_from_colors.py` (3D + exports); `camera_path.py`, `camera_script.py` (video paths); `fonts.py` (font lookup shared by the PNG sheets); `pack_work.py`; `shot2.js`, `navtest.js` (debugging); `gaps.py`, `tex.py`.
+- `scripts/cloud/`: `pdf2dxf.py`, `measure_pdf.py`, `extract3d.py`, `masks.py`, `masks2.py` (inputs); `fidelity.py` (shared door / pocket / outdoor geometry); `validate_layout.py`, `plan2d.py`, `plan2d_simple.py`, `storey_filter.py` (plan + QA); `build_page.py`, `export.js`, `tris2dxf.py`, `elevations.py`, `sun_report.py`, `style_from_colors.py` (3D + exports); `camera_path.py`, `camera_script.py` (video paths); `fonts.py` (font lookup shared by the PNG sheets); `pack_work.py`; `shot2.js`, `navtest.js` (debugging); `gaps.py`, `tex.py`.
 - `scripts/web/`: the 3D page engine. `scripts/blender/`: `pipeline.py` (build / test / final in one call), `run_all.py` + passes, `doors.py`, `open_in_blender.py`, `encode.py`.
-- `styles/`: presets. `examples/`: a complete one-storey and a two-storey project.
+- `styles/`: presets. `examples/`: a complete one-storey and a two-storey project, and `examples/fidelity/` (faithful-mode wing: measured walls, area_ref, hinges, pocket sliders, porch, path, outdoor stair).
 - `references/`: `intake.md`, `inputs.md` (Steps 1–3), `plan-and-grid.md` (Step 4), `exports.md` (Steps 6–7, pitfalls), `blender-pipeline.md` (Blender, video), `layout-schema.md`, `style-guide.md`, `multi-storey.md`, `qa-checklist.md`.
 
 ## Step 0. Intake
@@ -44,13 +44,14 @@ One AskUserQuestion (up to 4 questions, only what changes the result; wording in
 If the user already has a project from this skill, skip the intake: unpack the latest `work_v<n>.zip` and go to the step they ask for.
 
 ## Steps 1–3. Inputs → `site3d/site.json`
-Set up the workspace, write `project.json`, read the PDF or DXF, check the scale against a known number (plot area), make the DXF (PDF input only) and extract the site: boundary, walls, eave, spot heights, trees, road, ceded strips, north. DWG: ask for a DXF. Details: `references/inputs.md`.
+Set up the workspace, write `project.json` (`"mode": "faithful"` when the plan is to be reproduced), read the PDF or DXF, check the scale against a known number (plot area), measure it (`measure_pdf.py`: cotas, written areas, legend totals, wall thicknesses), make the DXF (PDF input only) and extract the site: boundary, walls, eave, spot heights, trees, road, ceded strips, north. DWG: ask for a DXF. Details: `references/inputs.md`.
 
 ## Step 4. Layout + 2D plan
-Write `site3d/layout.json` (`references/layout-schema.md`); redesigns respect the plot, setbacks, area cap and slope. Then `validate_layout.py`, `plan2d.py` (DXF) and `plan2d_simple.py` (approval PNG with setbacks, levels, furniture, reference grid). During change rounds only the PNG is needed (`-` instead of the DXF). Two storeys: one plan per storey. Commands, grid cells and furniture checks: `references/plan-and-grid.md`.
+Write `site3d/layout.json` (`references/layout-schema.md`); redesigns respect the plot, setbacks, area cap and slope.
+**Faithful mode follows the five fidelity rules** (`references/plan-and-grid.md`): room sizes from the cotas with the written areas as `area_ref` (never stretched to fit), every door's hinge jamb and swing side, every slider that runs into the wall (`pocket`), every passeio, alpendre and outdoor stair, and the measured wall thicknesses. `validate_layout.py` makes each one an error; don't show a plan with fidelity errors, except a real inconsistency in the drawing, which you name to the user. Then `validate_layout.py`, `plan2d.py` (DXF) and `plan2d_simple.py` (approval PNG with setbacks, levels, furniture, reference grid). During change rounds only the PNG is needed (`-` instead of the DXF). Two storeys: one plan per storey. Commands, grid cells and furniture checks: `references/plan-and-grid.md`.
 
 ## Step 5. Approval gate (mandatory stop)
-Send the PNG (and DXF once approved). Tell the user they can point at places by grid cell ("C4"). Summary, short: programme and areas; measured vs assumed; QA errors/warnings; 2–4 debatable points.
+Send the PNG (and DXF once approved). Tell the user they can point at places by grid cell ("C4"). Summary, short: programme and areas; measured vs assumed; QA errors/warnings; in faithful mode the fidelity result (rooms matching the drawing, doors / pockets / outdoor elements placed, wall thicknesses) and any inconsistency found in the drawing itself; 2–4 debatable points.
 One AskUserQuestion: **"Continue to 3D?"** — "Yes" / "Change the plan (describe; grid cells welcome)" / "Stop here". Ask about the video only later, and only if the user wants one (Step 8). On a change: update the layout, `v<n+1>`, PNG, ask again.
 
 ## Steps 6–7. 3D page, exports

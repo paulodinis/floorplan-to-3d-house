@@ -1,4 +1,7 @@
-"""Open the doors on the camera path (PARAMS['doors'], written by scripts/cloud/camera_path.py).
+"""Open the doors on the camera path. With layout schema v3 each door carries its real hinge point(s) and swing
+side (`hinges`, `toward`), so the leaf turns on the drawn hinge towards the drawn side; double doors open both leaves.
+Older paths: hinge chosen to keep the leaf out of the camera's view, swing towards the next room.
+ (PARAMS['doors'], written by scripts/cloud/camera_path.py).
 The GLB joins all leaves of one material into one mesh (House__Door_Interior_White, House__Door_Front_DarkWood),
 so the leaves are split into loose parts first; each door on the path gets its pivot on the hinge and swings
 95 deg toward `toward` over ~1 s, starting at `frame`. The front-door handle (a small frame-material box on the
@@ -67,8 +70,13 @@ if DOORS:
         leaves += split_loose(o)
     frames = [o for o in bpy.data.objects if o.type == 'MESH' and 'Frame' in o.name and o.name.startswith('House')]
     used = set()
-    for d in DOORS:
+    for d0 in DOORS:
+      # schema v3: d['hinges'] = the real hinge point(s) (scene x, z); a double door is one entry per leaf
+      for hv in (d0.get('hinges') or [None]):
+        d = d0
         c = S2B(d['x'], d.get('y0', 0.0) + 1.0, d['z'])
+        if hv is not None and len(d0.get('hinges') or []) > 1:          # double door: look for the leaf between this hinge and the centre
+            hp = S2B(hv[0], 0, hv[1]); c = Vector(((c.x + hp.x) / 2, (c.y + hp.y) / 2, c.z))
         best = None
         for o in leaves:
             if o.name in used: continue
@@ -102,15 +110,17 @@ if DOORS:
                 t = max(0.0, min(1.0, ((p.x - a_.x) * vx + (p.y - a_.y) * vy) / L2))
                 return math.hypot(p.x - a_.x - t * vx, p.y - a_.y - t * vy)
             return min(dist(q), dist(far))
-        hinge = max(hinges, key=clearance)
+        if hv is not None:                               # real hinge from the layout: the candidate nearest to it
+            hp = S2B(hv[0], 0, hv[1]); hinge = min(hinges, key=lambda h: math.hypot(h.x - hp.x, h.y - hp.y))
+        else: hinge = max(hinges, key=clearance)
         set_origin(o, hinge)                             # pivot on the hinge first, then attach the handle
-        if d['kind'] == 'front':                         # handle box: a small frame-material part on the leaf
+        if True:                                         # handle boxes: small frame-material parts on the leaf
             for fo in frames:
                 mw = fo.matrix_world
                 sel = {v.index for v in fo.data.vertices if lo.x - 0.15 <= (mw @ v.co).x <= hi.x + 0.15 and lo.y - 0.15 <= (mw @ v.co).y <= hi.y + 0.15
                        and lo.z + 0.4 <= (mw @ v.co).z <= lo.z + 1.8}
                 if sel and len(sel) <= 16:
-                    h = _sub_object(fo, sel, 'Front_Door_Handle'); _remove_verts(fo, sel)
+                    h = _sub_object(fo, sel, 'Door_Handle'); _remove_verts(fo, sel)
                     hm = h.matrix_world.copy(); h.parent = o; h.matrix_world = hm
         sign = best_sign(hinge)
         o.rotation_mode = 'XYZ'; o.animation_data_clear()
@@ -118,7 +128,7 @@ if DOORS:
         o.rotation_euler.z = 0.0; o.keyframe_insert('rotation_euler', index=2, frame=f)
         o.rotation_euler.z = sign * SWING; o.keyframe_insert('rotation_euler', index=2, frame=f + DUR)
         wl = max(hi.x - lo.x, hi.y - lo.y); hl = hi.z - lo.z
-        if abs(wl - d['w']) > 0.2 or hl < 1.8: log.append(('suspicious', d['kind'], o.name, f, round(wl, 2), round(hl, 2)))   # leaf not one whole box
+        if abs(wl - d['w'] / max(1, len(d0.get('hinges') or [1]))) > 0.2 or hl < 1.8: log.append(('suspicious', d['kind'], o.name, f, round(wl, 2), round(hl, 2)))   # leaf not one whole box
         log.append(('open', d['kind'], o.name, f))
 result = dict(doors=len(DOORS), opened=sum(1 for l in log if l[0] == 'open'), missing=[l for l in log if l[0] == 'no leaf'],
               suspicious=[l for l in log if l[0] == 'suspicious'])   # leaf size != opening: the door may open only in part

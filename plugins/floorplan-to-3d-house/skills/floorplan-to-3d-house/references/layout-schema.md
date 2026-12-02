@@ -1,19 +1,25 @@
-# layout.json schema (v2)
+# layout.json schema (v3)
 
 Units are metres. Scene axes: **x east, z south** (sheet axes), **y up**, with y = 0 at the main finished floor level (`site.meta.ffl`, absolute). Rects are `[x0, z0, x1, z1]`; polygons are `[[x, z], ...]`.
 
 | Key | Shape | Notes |
 |---|---|---|
-| `meta` | `{ffl_*, area_total, area_habitacao, plot_area, ceded_area, cut_x, pitch, retaining_cuts}` | `pitch` is the roof pitch in degrees. `retaining_cuts: [[x, z0, z1]]` gives the stretches where a house wall replaces a terrace retaining wall. |
+| `meta` | `{ffl_*, area_total, area_habitacao, plot_area, ceded_area, cut_x, pitch, retaining_cuts, mode, wall_t, ref_areas, absent}` | `pitch` is the roof pitch in degrees. `retaining_cuts: [[x, z0, z1]]` gives the stretches where a house wall replaces a terrace retaining wall. Fidelity (v3): `mode` `faithful` or `redesign` (project.json `mode` wins); `wall_t` the thicknesses measured on the drawing, e.g. `{"ext": 0.35, "int": [0.15]}`: every wall must use one of them; `ref_areas` the drawing's totals, `{"Passeios": {"value": 63, "of": "paths"}}` with `of` = `paths`, `porches`, `ext_stairs`, `blocks`, `blocks:<id>,<id>` or `zones:<name>`; `absent: {paths: true}` when the drawing really has none. |
 | `plot`, `ceded` | polygon | Final plot and the strip ceded to the public domain. |
 | `blocks` | `{id: {name, rect, level, area}}` | Gross volumes. They drive the areas table, the setbacks, terrain clamping and walk floors. `level` is absolute. |
-| `walls` | `[{a, b, t, y0, h, mat, ops, tag}]` | Axis-aligned centrelines. `t` is the thickness (0.30 exterior, 0.12 interior). `mat`: `render`, `render_in` or `stone`. `y0` can be below 0 for walls standing on a lower floor. |
-| `walls[].ops` | `[{o, w, kind, sill, head}]` | Distance `o` from `a`, width `w`. `kind`: `window`, `slide`, `door_glass`, `front`, `door`, `garage`, `open`. `sill`/`head` are relative to the wall's `y0`. |
+| `walls` | `[{a, b, t, y0, h, mat, ops, tag}]` | Axis-aligned centrelines. `t` is the thickness **measured on the drawing** (`meta.wall_t`; 0.30 / 0.12 are only redesign defaults). `mat`: `render`, `render_in` or `stone`. `y0` can be below 0 for walls standing on a lower floor. Two walls that end on the same point (an L corner) are closed to the full thickness automatically (plan and 3D). |
+| `walls[].ops` | `[{o, w, kind, sill, head, hinge?, side?, leaves?, pocket?}]` | Distance `o` from `a`, width `w`. `kind`: `window`, `slide`, `door_glass`, `front`, `door`, `pocket`, `garage`, `open`. `sill`/`head` are relative to the wall's `y0`. |
+| `ops[].hinge`, `ops[].side` | `n` \| `s` \| `e` \| `w` | **Hinged leaves (`door`, `front`, optional on `door_glass`), as drawn.** `hinge` = the jamb that holds the hinges (an end of the opening, along the wall); `side` = the side the leaf opens into (across the wall). Letters are sheet directions (n = up the sheet = −z), not true north. Read them on the arc of the drawing: the arc's centre is the hinge, the arc lies on the `side`. Required in faithful mode. 3D: the leaf hangs on that jamb, flush with that face, handle at the free edge; project.json `door_open_deg` (0–110, default 0) shows every hinged leaf open by that angle; the Blender video swings each door on its real hinge towards its real side. |
+| `ops[].leaves` | `1` \| `2` | `2` = double door: hinges on both jambs, each leaf `w/2`; give `side` only. |
+| `ops[].pocket` | `n` \| `s` \| `e` \| `w` \| `both` | **Sliders that run into the wall** (porta / janela de correr embutida): the direction the leaf slides into the wall, or `both` for a bi-parting pair. On `slide`, `window`, `door_glass` and the opaque `pocket` door (required there). The wall beyond that jamb must have `w` (or `w/2` each side) of solid wall for the cavity, and be ≥ 0.10 m thick; the QA checks it. The plan draws the dashed cavity in the wall and the leaf half out of it; the 3D shows pocket doors open (leaf in the wall). |
 | `columns` | `[{x, z, y0, h, s}]` | Square columns. |
 | `roofs` | `[{rect, eave, name}]` | Hipped roof over the union of rectangles that share an eave height. Lower roofs can slide under higher eaves; valleys come out on their own. |
 | `floors` | `[{poly, y, mat, name}]` | Slabs (0.35 thick). `mat`: `oak`, `stone_floor`, `porcelain`, `concrete` or `terrace`. |
 | `stairs` | `[{x0, x1, z0, z1, ytop, ybot, n}]` | Straight run **along x**, top at `x0`, `n` risers, one block per tread. Leave ≥ 0.9 m of level floor before the top step. |
-| `rooms` | `[{name, poly, level, area}]` | Labels and areas on the 2D plan. Names steer the QA type checks (EN or PT keywords). The *areas* layer also draws each room's inside width and depth (wall to wall) from this polygon. |
+| `rooms` | `[{name, poly, level, area_ref, dims_ref?, open_edges?}]` | **The polygon follows the inside wall faces** (centreline ± t/2), from the cotas; its area is computed, never typed (a typed `area` that differs is an error). `area_ref` = the area written on the drawing; `dims_ref` = `[width, depth]` from the cotas; the QA compares both (±0.05 m² or 0.5 %; ±1 cm). `open_edges`: indexes of edges with no wall (open plan; edge i = poly[i−1]→poly[i]). Names steer the QA type checks (EN or PT keywords). The plan prints the computed area and the inside dimensions, in red with "≠ drawing" when they differ. |
+| `paths` | `[{poly, y, name, mat?}]` | Passeios / paving / lajetas around the house, at level `y` (m from FFL). Plan: paving grid; 3D: stone slab. |
+| `porches` | `[{poly, y, name, area_ref?, mat?}]` | Alpendres (covered outdoor floors). Their roof is a `roofs` entry, their posts `columns`. Plan: label + computed area. |
+| `ext_stairs` | `[{rect, up, ybot, ytop, n, name, mat?}]` | Outdoor stairs in any direction: `up` = n/s/e/w (direction of climb), `n` treads splitting the rect, the top one at `ytop`. QA: riser and going. Plan: treads + arrow; 3D: one stone slab per tread. |
 | `grading` | `{upper, lower, t1, t2, x_w1, x_w2, x_w3, upper_slope_from_z, upper_slope}` | Designed ground: terraces stepping **along x** at `x_w*`. |
 | `retaining` | `[{x, name}]` | Stone retaining walls on the x-lines, clipped to the plot. |
 | `garden_steps` | `[{x, z0, z1}]` | Outdoor steps across a retaining wall. |
@@ -32,4 +38,4 @@ Units are metres. Scene axes: **x east, z south** (sheet axes), **y up**, with y
 ## Known geometric assumptions (roadmap)
 - The road / main access is on the **west** side (`cut_x`, gates on the west line). Other orientations: rotate the scene so the road is west, or generalise `cut_x`.
 - Terraces and retaining walls run along x; stairs run along x.
-- Stairs run along x (top at `x0`); `garage_access.steps` run along z. Two storeys are supported (see multi-storey.md); the roof generator is hip-only.
+- Indoor `stairs` run along x (top at `x0`); `garage_access.steps` run along z; `ext_stairs` run in any of the four directions. Two storeys are supported (see multi-storey.md); the roof generator is hip-only.

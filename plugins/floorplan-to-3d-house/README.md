@@ -13,6 +13,8 @@ Turn a house **site plan or floor plan** (vector PDF or DXF) into:
 6. the model **opened in Blender** on your machine, if you say yes when asked (it checks that Blender is installed), saved as a `.blend` ready to explore or edit;
 7. optionally, a **photoreal drone video** rendered on your own machine with Blender (Cycles), including a walkthrough with doors opening.
 
+**Faithful mode** (1.13): when the plan is to be reproduced as drawn, room sizes come from the cotas and are checked against the areas written on the drawing, every door keeps its hinge and swing side, sliders that run into the wall keep their pocket, every passeio, alpendre and outdoor stair is drawn, and walls keep their measured thickness. The QA blocks the plan until they match, or names the inconsistency in the drawing.
+
 It works as a conversation: Claude asks a few questions, shows the 2D plan, waits for your **approval**, and only then builds the 3D and the video.
 
 > Indicative proposals only, not for construction or permit applications. Local zoning, building codes and structure are for your architect or engineer.
@@ -51,7 +53,7 @@ Put the plugin in `plugins/floorplan-to-3d-house/` and add `.claude-plugin/marke
   "owner": { "name": "Paulo Silva" },
   "plugins": [
     { "name": "floorplan-to-3d-house", "source": "./plugins/floorplan-to-3d-house",
-      "description": "House plan (PDF/DXF) → 2D approval plan → 3D model → GLB/DXF → Blender video", "version": "1.12.2" }
+      "description": "House plan (PDF/DXF) → 2D approval plan → 3D model → GLB/DXF → Blender video", "version": "1.13.0" }
   ]
 }
 ```
@@ -111,7 +113,8 @@ The example is an **invented** plot (synthetic survey) with a 3-bedroom single-s
 - **Site geometry:**
   - `extract3d.py` was tuned on one architect's colour conventions; Claude adapts it to each drawing, so check the result;
   - the road is assumed on the west side;
-  - terraces and stairs run along x.
+  - terraces and indoor stairs run along x (outdoor stairs can run in any direction);
+  - the fidelity checks read sizes from the dimension texts of vector PDFs; on scans and DXFs without text the cotas are read by eye.
 - **Interior:** furniture is simple boxes, fine for proportions but not for interior photography.
 - **Video:** render time is real; a 60 s video at 1600×900 is roughly 12–13 h on an RTX 4060.
 

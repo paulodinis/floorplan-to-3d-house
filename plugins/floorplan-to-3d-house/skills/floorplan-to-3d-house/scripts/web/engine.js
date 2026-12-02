@@ -541,7 +541,8 @@ function buildWall(w) {
   const g = new THREE.Group(); g.position.set(ax, 0, az); g.rotation.y = -Math.atan2(bz - az, bx - ax);
   const wm = M[w.mat] || M.render, y0 = w.y0, y1 = w.y0 + w.h;
   const ops = [...w.ops].sort((a, b) => a.o - b.o);
-  let cur = 0;
+  const [e0, e1] = w.ends || [0, 0];                                 // L corners closed by build_page.py (full thickness)
+  let cur = -e0;
   const solid = (s, e, ya, yb) => { if (e - s > 0.005 && yb - ya > 0.005) addMesh(g, mbox(s, e, ya, yb, -t / 2, t / 2, ax + az), wm); };
   for (const o of ops) {
     solid(cur, o.o, y0, y1);
@@ -556,6 +557,11 @@ function buildWall(w) {
       const n = Math.max(1, Math.ceil(o.w / (k === 'slide' ? 1.35 : 1.2)));
       for (let i = 0; i <= n; i++) { const x = s + (e - s) * i / n; addMesh(g, mbox(Math.max(s, x - F / 2), Math.min(e, x + F / 2), sill, head, -0.04, 0.04), M.frame); }
       if (o.sill > 0) addMesh(g, mbox(s - 0.02, e + 0.02, sill - 0.03, sill, -t / 2 - 0.04, t / 2 + 0.04), M.stone_floor);   // stone sill
+    } else if ((k === 'front' || k === 'door') && hingeOf(w, o)) {
+      hingedLeaves(g, o, hingeOf(w, o), y0, head, t, k === 'front' ? M.front : M.door, k === 'front');
+    } else if (k === 'pocket') {                                     // pocket door: the leaf stands open inside the wall
+      const pk = o.pocket === 'both' ? [s, e] : [pocketJamb(w, o)];
+      for (const u of pk) addMesh(g, mbox(u - 0.012, u + 0.012, y0, head, -0.022, 0.022), M.door);   // leaf edge at the jamb
     } else if (k === 'front') {
       addMesh(g, mbox(s + 0.02, e - 0.02, y0, head, -0.03, 0.03), M.front);
       addMesh(g, mbox(e - 0.2, e - 0.17, y0 + 0.6, y0 + 1.6, -0.09, -0.05), M.frame);
@@ -567,8 +573,37 @@ function buildWall(w) {
     }
     cur = e;
   }
-  solid(cur, Lw, y0, y1);
+  solid(cur, Lw + e1, y0, y1);
   sg(w).add(g);
+}
+// hinged doors (schema v3): hinge jamb + swing side as drawn. Wall-local frame: x along a->b, +z = left normal N.
+// The leaf sits flush with the face it opens towards; PROJ.door_open_deg (default 0 = closed) shows them open.
+const _CMP = { n: [0, -1], s: [0, 1], e: [1, 0], w: [-1, 0] };
+function hingeOf(w, o) {
+  if (!o.side || !_CMP[o.side] || (!o.hinge && (o.leaves || 1) !== 2)) return null;
+  const L_ = Math.hypot(w.b[0] - w.a[0], w.b[1] - w.a[1]), ux = (w.b[0] - w.a[0]) / L_, uz = (w.b[1] - w.a[1]) / L_;
+  const sd = _CMP[o.side][0] * -uz + _CMP[o.side][1] * ux; if (Math.abs(sd) < 0.5) return null;
+  const side = sd > 0 ? 1 : -1, s = o.o, e = o.o + o.w;
+  if ((o.leaves || 1) === 2) return { side, hinges: [s, e], leaf: o.w / 2 };
+  const hd = (_CMP[o.hinge] || [0, 0])[0] * ux + (_CMP[o.hinge] || [0, 0])[1] * uz; if (Math.abs(hd) < 0.5) return null;
+  return { side, hinges: [hd > 0 ? e : s], leaf: o.w };
+}
+function pocketJamb(w, o) {                                          // the jamb the leaf slides into
+  const L_ = Math.hypot(w.b[0] - w.a[0], w.b[1] - w.a[1]), ux = (w.b[0] - w.a[0]) / L_, uz = (w.b[1] - w.a[1]) / L_;
+  const c = _CMP[o.pocket] || [0, 0]; return (c[0] * ux + c[1] * uz) > 0 ? o.o + o.w : o.o;
+}
+function hingedLeaves(g, o, H, y0, head, t, m, front) {
+  const open = THREE.MathUtils.degToRad(Math.max(0, Math.min(110, PROJ.door_open_deg ?? 0)));
+  for (const hu of H.hinges) {
+    const dir = Math.abs(hu - o.o) < 1e-6 ? 1 : -1;                  // free edge towards +x or -x
+    const piv = new THREE.Group(); piv.position.set(hu, 0, H.side * t / 2); piv.rotation.y = -dir * H.side * open;
+    piv.userData.door = { hinge: hu, side: H.side, dir };
+    const th = front ? 0.06 : 0.04, z0 = -H.side * (th + 0.005), z1 = -H.side * 0.005;
+    addMesh(piv, mbox(Math.min(0, dir * (H.leaf - 0.02)), Math.max(0, dir * (H.leaf - 0.02)), y0, head - 0.01, Math.min(z0, z1), Math.max(z0, z1)), m);
+    const hx = dir * (H.leaf - 0.09);                                 // handle near the free edge, both faces
+    for (const sz of [1, -1]) addMesh(piv, mbox(hx - 0.06, hx + 0.06, y0 + 0.98, y0 + 1.02, sz > 0 ? Math.max(z0, z1) : Math.min(z0, z1) - 0.03, sz > 0 ? Math.max(z0, z1) + 0.03 : Math.min(z0, z1)), M.frame);
+    g.add(piv);
+  }
 }
 LAY.walls.forEach(buildWall);
 // slatted timber panels flanking the front door (as in the reference image)
@@ -1793,7 +1828,7 @@ const roomEls = [];
     for (let i = 0; i < p.length; i++) { const [x0, z0] = p[(i + p.length - 1) % p.length], [x1, z1] = p[i], c = x0 * z1 - x1 * z0; a += c; cx += (x0 + x1) * c; cz += (z0 + z1) * c; }
     if (Math.abs(a) < 1e-6) continue; cx /= 3 * a; cz /= 3 * a;
     const y = (r.level != null ? r.level - FFL : 0) + 2.5,   // near the wall tops: readable from above, rarely hidden by its own walls
-          area = (r.area ?? Math.abs(a / 2)).toFixed(2).replace('.', dec);
+          area = Math.abs(a / 2).toFixed(2).replace('.', dec);                 // always from the polygon (fidelity: never a typed area)
     const el = document.createElement('div'); el.className = 'spot room'; el.hidden = true; el.style.left = el.style.top = '0';
     el.innerHTML = `<b></b>${area} ${m2}`; el.firstChild.textContent = r.name;
     labelsEl.appendChild(el); el.hidden = false; const bw = el.offsetWidth || 80, bh = el.offsetHeight || 28; el.hidden = true;   // measure once
@@ -2098,7 +2133,7 @@ const EYE = 1.65, RADIUS = 0.28;
 // ---- obstacles: 2D segments with half-thickness and a vertical range ----
 const OBST = [];
 function addSeg(ax, az, bx, bz, half, y0, y1) { OBST.push({ ax, az, bx, bz, half, y0, y1 }); }
-const PASSABLE = new Set(['door', 'front', 'slide', 'door_glass', 'open']);
+const PASSABLE = new Set(['door', 'front', 'slide', 'door_glass', 'open', 'pocket']);
 for (const w of LAY.walls) {
   const [ax, az] = w.a, [bx, bz] = w.b, L_ = Math.hypot(bx - ax, bz - az), ux = (bx - ax) / L_, uz = (bz - az) / L_;
   const ops = [...w.ops].sort((a, b) => a.o - b.o);
@@ -2588,4 +2623,5 @@ renderer.setAnimationLoop(now => {
   }
   controls.update(); recTick(dt); draw(now); updateLabels(); updateCompass();
 });
+window.__look = (p, t) => { camera.position.set(...p); controls.target.set(...t); controls.update(); };   // debugging: set the orbit view
 window.__ready = true;

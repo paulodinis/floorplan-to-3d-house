@@ -103,7 +103,12 @@ def route(a, b, poly):
     return best[1] if best else [a, b]
 
 # ---------- openings and the room graph ----------
-OPEN_KINDS = ('door', 'front', 'open', 'slide', 'door_glass')
+sys.path.insert(0, os.path.dirname(os.path.abspath(__file__))); import fidelity as _FD
+def _real(op):
+    # the door swings to its real side and on its real hinge when the layout has them (schema v3), not towards the camera
+    r = op.get('real')
+    return dict(toward=r['toward'], hinge=r['hinges'][0], hinges=r['hinges'], leaves=r['leaves']) if r else {}
+OPEN_KINDS = ('door', 'front', 'open', 'slide', 'door_glass', 'pocket')   # pocket doors are drawn open (in the wall)
 LOOK_ONLY = ('slide', 'door_glass')          # glass: look through it, never walk through
 ops = []
 for w in L['walls']:
@@ -118,7 +123,7 @@ for w in L['walls']:
         p1, p2 = (c[0] + n[0] * off, c[1] + n[1] * off), (c[0] - n[0] * off, c[1] - n[1] * off)
         r1, r2 = room_at(p1, sto), room_at(p2, sto)
         if r1 is r2: continue
-        ops.append(dict(c=c, n=n, t=t, kind=o['kind'], w=o['w'], y0=w.get('y0', 0.0), sides={id(r1) if r1 else None: (r1, 1), id(r2) if r2 else None: (r2, -1)}, r=(r1, r2)))
+        ops.append(dict(c=c, n=n, t=t, kind=o['kind'] if o['kind'] != 'pocket' else 'open', w=o['w'], y0=w.get('y0', 0.0), real=_FD.door_world(w, o), sides={id(r1) if r1 else None: (r1, 1), id(r2) if r2 else None: (r2, -1)}, r=(r1, r2)))
 # rooms that share a boundary with no wall on it (open plan: hall <-> corridor) get a virtual opening
 def walled(m, sto): return any(st_of(w) == sto and seg_d(m, w['a'], w['b']) < w.get('t', 0.2) / 2 + 0.06 for w in L['walls'])
 for i, ra in enumerate(rooms):
@@ -269,7 +274,7 @@ if interior:
         u = i / 5; samples.append((t + t_dn * u, lerp(orbit_pt(1.0), p_far, u), lerp(TGT, door_c, u)))
     t += t_dn
     samples.append((t + 1.0, p_near, door_c)); t += 1.0
-    doors.append(dict(x=front['c'][0], z=front['c'][1], y0=front['y0'], w=front['w'], kind='front', frame=int(round(t * FPS)), toward=list(side_pt(front, entry, 2.0))))
+    doors.append(dict(x=front['c'][0], z=front['c'][1], y0=front['y0'], w=front['w'], kind='front', frame=int(round(t * FPS)), **{'toward': list(side_pt(front, entry, 2.0)), **_real(front)}))
     t += DOOR_T; samples.append((t, p_near, P3(centroid(entry['poly']), look=True)))
     pin = side_pt(front, entry, 0.8)
     t += dist(out_near, pin) / sp; samples.append((t, P3(pin), P3(centroid(entry['poly']), look=True)))
@@ -289,7 +294,7 @@ if interior:
                 t += dl / sp
         elif e[0] == 'door':
             op, to = e[1], e[2]
-            doors.append(dict(x=op['c'][0], z=op['c'][1], y0=op['y0'], w=op['w'], kind=op['kind'], frame=max(1, int(round((t - 1.2) * FPS))), toward=list(side_pt(op, to, 2.0))))
+            doors.append(dict(x=op['c'][0], z=op['c'][1], y0=op['y0'], w=op['w'], kind=op['kind'], frame=max(1, int(round((t - 1.2) * FPS))), **{'toward': list(side_pt(op, to, 2.0)), **_real(op)}))
             t += DOOR_T * 0.25; samples.append((t, samples[-1][1], samples[-1][2]))
         else:
             (pos, ps), rm = e[1], e[2]; tg = P3(centroid(rm['poly']), look=True, sto=st_of(rm))

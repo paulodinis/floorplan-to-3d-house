@@ -7,6 +7,14 @@ Run `bash <skill>/scripts/setup_workspace.sh` in a new project work dir; it copi
 - **DWG:** can't be read here. Ask for a DXF export.
 - **Validate the scale** against a known number, such as the plot area in the title block. If it doesn't match, stop and resolve it.
 
+##  1b. Measure the drawing (faithful mode, vector PDF)
+`python3 scripts/cloud/measure_pdf.py in.pdf <scale> site3d/measure.json --site site3d/site.json` (or `--origin OX OY` in pt) lists, in scene metres:
+- every **dimension text** (cota) with its position and direction; three-decimal spot heights are skipped, numbers ≥ 20 are flagged as levels;
+- every **room name with the area written under it** → `rooms[].area_ref`;
+- the **legend totals** (Habitação, Garagem, Alpendres, Passeios, Lajetas …) → `meta.ref_areas`;
+- the **wall thickness** peaks measured on the poché (run lengths across the filled walls, per fill colour), snapped to a cota when one repeats it (0.35) → `meta.wall_t`.
+Read `site3d/measure.md` (short). The cotas are the source of truth for every length; the written areas are the check. Raster scans have no text layer: read the cotas on the image and say so.
+
 ##  2. DXF from PDF (PDF input only)
 `python3 scripts/cloud/pdf2dxf.py in.pdf out.dxf <scale>` writes metres, layers by colour and editable text. Verify by rendering the DXF next to the PDF. Tell the user:
 - layers are by colour, not the architect's layers;

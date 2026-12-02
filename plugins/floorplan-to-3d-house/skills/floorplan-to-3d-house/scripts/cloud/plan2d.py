@@ -5,6 +5,8 @@ sys.path.insert(0, os.environ.get('EZDXF_SRC', 'ezdxf-src/src'))
 import ezdxf
 from ezdxf.enums import TextEntityAlignment
 from PIL import Image, ImageDraw
+sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+import fidelity as FD
 # LAYOUT_JSON: e.g. one storey written by storey_filter.py
 L = json.load(open(os.environ.get('LAYOUT_JSON', 'site3d/layout.json')))
 site = json.load(open('site3d/site.json'))
@@ -21,30 +23,54 @@ layer('A-DOOR', (150, 90, 30), 18); layer('A-ROOF', (120, 120, 120), 13); layer(
 layer('L-PLOT', (220, 0, 0), 35); layer('L-CEDED', (110, 138, 221), 18); layer('L-RETAIN', (130, 110, 80), 35)
 layer('L-ZONE', (90, 150, 60), 13); layer('L-TREE', (60, 120, 40), 13); layer('A-FURN', (170, 170, 170), 9); layer('A-LEVEL', (200, 0, 120), 13)
 
-def wall_parts(w):
+def wall_parts(w, ends=(0.0, 0.0)):
     (ax, az), (bx, bz) = w['a'], w['b']; t = w['t']
     L_ = math.hypot(bx - ax, bz - az); ux, uz = (bx - ax) / L_, (bz - az) / L_; nx, nz = -uz, ux
     cuts = sorted([(o['o'], o['o'] + o['w'], o) for o in w['ops'] if w['y0'] < 2.0 or True])
-    spans, cur = [], 0.0
+    spans, cur = [], -ends[0]
     for s, e, o in cuts:
         if s > cur: spans.append((cur, s))
         cur = max(cur, e)
-    if cur < L_: spans.append((cur, L_))
+    if cur < L_ + ends[1]: spans.append((cur, L_ + ends[1]))
     rect = lambda s, e: [(ax + ux * s + nx * t / 2, az + uz * s + nz * t / 2), (ax + ux * e + nx * t / 2, az + uz * e + nz * t / 2),
                          (ax + ux * e - nx * t / 2, az + uz * e - nz * t / 2), (ax + ux * s - nx * t / 2, az + uz * s - nz * t / 2)]
     return [rect(s, e) for s, e in spans], [(rect(s, e), o, (ux, uz), (nx, nz), (ax + ux * s, az + uz * s)) for s, e, o in cuts]
 
 png_items = []
-for w in L['walls']:
+WALL_ENDS = FD.wall_ends(L)
+layer('A-DOOR-POCKET', (120, 120, 120), 13); layer('L-PATH', (150, 145, 135), 18); layer('L-PORCH', (150, 120, 80), 25); layer('L-STAIR', (80, 80, 80), 18)
+def U2P(w, u, v):
+    (ax, az), (bx, bz) = w['a'], w['b']; L_ = math.hypot(bx - ax, bz - az); ux, uz = (bx - ax) / L_, (bz - az) / L_
+    return (ax + ux * u - uz * v, az + uz * u + ux * v)
+for wi, w in enumerate(L['walls']):
     if w.get('y0', 0) > L.get('meta', {}).get('storey_y', 0) + 1.5 or w.get('tag', '').startswith('C east above'): continue   # walls standing on a lower roof
-    solid, ops = wall_parts(w)
+    solid, ops = wall_parts(w, WALL_ENDS[wi])
     lay = 'A-WALL' if w['t'] > 0.2 else 'A-WALL-INT'
     for r in solid:
         pl = msp.add_lwpolyline([P(*p) for p in r], close=True, dxfattribs={'layer': lay})
         h = msp.add_hatch(color=7 if lay == 'A-WALL' else 8, dxfattribs={'layer': lay}); h.paths.add_polyline_path([P(*p) for p in r], is_closed=True)
         png_items.append(('wall' if lay == 'A-WALL' else 'wallin', r))
+    t = w['t']
     for r, o, u, n, start in ops:
-        k = o['kind']
+        k = o['kind']; s0, e0 = o['o'], o['o'] + o['w']
+        pk = FD.pocket_geom(w, o) if (k in FD.POCKET_KINDS or 'pocket' in o) else None
+        if pk and pk['ok']:
+            for c0, c1 in pk['cavities']:
+                msp.add_lwpolyline([P(*U2P(w, c0, t / 2 - 0.035)), P(*U2P(w, c1, t / 2 - 0.035)), P(*U2P(w, c1, -t / 2 + 0.035)), P(*U2P(w, c0, -t / 2 + 0.035))], close=True, dxfattribs={'layer': 'A-DOOR-POCKET', 'linetype': 'DASHED'})
+                msp.add_line(P(*U2P(w, c0, 0)), P(*U2P(w, c1, 0)), dxfattribs={'layer': 'A-GLAZ' if k != 'pocket' else 'A-DOOR'})
+            if k != 'pocket': msp.add_lwpolyline([P(*p) for p in r], close=True, dxfattribs={'layer': 'A-GLAZ'}); png_items.append(('glass', r))
+            continue
+        g = FD.door_geom(w, o) if (k in ('door', 'front') or (k == 'door_glass' and ('hinge' in o or 'side' in o))) else None
+        if g and g['ok']:
+            for hu in g['hinges']:
+                fu = hu + g['leaf'] if abs(hu - s0) < 1e-6 else hu - g['leaf']
+                hp = U2P(w, hu, g['side'] * t / 2); lp = U2P(w, hu, g['side'] * (t / 2 + g['leaf'])); fp = U2P(w, fu, g['side'] * t / 2)
+                msp.add_line(P(*hp), P(*lp), dxfattribs={'layer': 'A-DOOR'})
+                a0 = math.degrees(math.atan2(-(lp[1] - hp[1]), lp[0] - hp[0])); a1 = math.degrees(math.atan2(-(fp[1] - hp[1]), fp[0] - hp[0]))
+                lo, hi = sorted((a0, a1))
+                if hi - lo > 180: lo, hi = hi, lo + 360
+                msp.add_arc(P(*hp), g['leaf'], lo, hi, dxfattribs={'layer': 'A-DOOR'})
+            png_items.append(('door', r)); continue
         if k in ('window', 'slide', 'door_glass', 'open'):
             if k == 'open': continue
             a, b, c, d = r
@@ -53,7 +79,7 @@ for w in L['walls']:
             msp.add_line(P(*m1), P(*m2), dxfattribs={'layer': 'A-GLAZ'})
             png_items.append(('glass', r))
         else:
-            # door leaf + swing
+            # door leaf + swing (no hinge/side in the layout: hinge at the start, leaf on the +normal side)
             a, b, c, d = r
             hx, hz = a; wdt = o['w']
             leaf_end = (hx + n[0] * wdt, hz + n[1] * wdt)
@@ -61,6 +87,19 @@ for w in L['walls']:
             ang0 = math.degrees(math.atan2(-(b[1] - a[1]), b[0] - a[0])); ang1 = math.degrees(math.atan2(-(leaf_end[1] - a[1]), leaf_end[0] - a[0]))
             msp.add_arc(P(*a), wdt, min(ang0, ang1), max(ang0, ang1) if abs(ang1 - ang0) <= 180 else min(ang0, ang1) + 90, dxfattribs={'layer': 'A-DOOR'})
             png_items.append(('door', r))
+for p_ in L.get('paths', []):
+    msp.add_lwpolyline([P(*q) for q in p_['poly']], close=True, dxfattribs={'layer': 'L-PATH'})
+for p_ in L.get('porches', []):
+    msp.add_lwpolyline([P(*q) for q in p_['poly']], close=True, dxfattribs={'layer': 'L-PORCH'})
+    bx0, bz0, bx1, bz1 = FD.bbox(p_['poly'])
+    t_ = msp.add_text(f"{p_.get('name', '')} {FD.area(p_['poly']):.2f} m²".replace('.', ','), height=0.22, dxfattribs={'layer': 'L-PORCH'}); t_.set_placement(P((bx0 + bx1) / 2, (bz0 + bz1) / 2), align=TextEntityAlignment.MIDDLE_CENTER)
+for st in L.get('ext_stairs', []):
+    x0, z0, x1, z1 = st['rect']; msp.add_lwpolyline([P(x0, z0), P(x1, z0), P(x1, z1), P(x0, z1)], close=True, dxfattribs={'layer': 'L-STAIR'})
+    for a_, b_, c_, e_, y_ in FD.stair_treads(st)[:-1]:
+        if st['up'] in ('e', 'w'): xx = c_ if st['up'] == 'e' else a_; msp.add_line(P(xx, z0), P(xx, z1), dxfattribs={'layer': 'L-STAIR'})
+        else: zz = e_ if st['up'] == 's' else b_; msp.add_line(P(x0, zz), P(x1, zz), dxfattribs={'layer': 'L-STAIR'})
+    v = FD.COMPASS[st['up']]; cx_, cz_ = (x0 + x1) / 2, (z0 + z1) / 2; hl = (abs(v[0]) * (x1 - x0) + abs(v[1]) * (z1 - z0)) / 2 - 0.1
+    msp.add_line(P(cx_ - v[0] * hl, cz_ - v[1] * hl), P(cx_ + v[0] * hl, cz_ + v[1] * hl), dxfattribs={'layer': 'L-STAIR'})
 for c in L['columns']:
     s = c['s'] / 2; r = [(c['x'] - s, c['z'] - s), (c['x'] + s, c['z'] - s), (c['x'] + s, c['z'] + s), (c['x'] - s, c['z'] + s)]
     msp.add_lwpolyline([P(*p) for p in r], close=True, dxfattribs={'layer': 'A-WALL'}); png_items.append(('wall', r))
@@ -78,8 +117,8 @@ for rm in L['rooms']:
     xs = [p[0] for p in rm['poly']]; zs = [p[1] for p in rm['poly']]
     cx, cz = (min(xs) + max(xs)) / 2, (min(zs) + max(zs)) / 2
     t = msp.add_text(rm['name'], height=0.28, dxfattribs={'layer': 'A-ROOM'}); t.set_placement(P(cx, cz - 0.1), align=TextEntityAlignment.BOTTOM_CENTER)
-    t = msp.add_text(f"{rm['area']:.2f} m²".replace('.', ','), height=0.22, dxfattribs={'layer': 'A-ROOM'}); t.set_placement(P(cx, cz + 0.15), align=TextEntityAlignment.TOP_CENTER)
-    png_items.append(('label', (cx, cz, rm['name'], rm['area'])))
+    t = msp.add_text(f"{FD.area(rm['poly']):.2f} m²".replace('.', ','), height=0.22, dxfattribs={'layer': 'A-ROOM'}); t.set_placement(P(cx, cz + 0.15), align=TextEntityAlignment.TOP_CENTER)
+    png_items.append(('label', (cx, cz, rm['name'], FD.area(rm['poly']))))
 for b in L['blocks'].values():
     if 'level' not in b: continue
     x0, z0, x1, z1 = b['rect']
