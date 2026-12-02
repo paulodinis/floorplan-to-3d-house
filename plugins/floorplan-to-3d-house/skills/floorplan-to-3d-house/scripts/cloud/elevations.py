@@ -146,7 +146,7 @@ def render_view(name):
                 kind = o['kind']; sill = o.get('sill', 0.0); head = o.get('head', 2.4)
                 pa = (ax + ux * o['o'], az + uz * o['o']); pb = (ax + ux * (o['o'] + o['w']), az + uz * (o['o'] + o['w']))
                 ua, ub = sorted((U(*pa), U(*pb)))
-                c = 'glass' if kind in ('window', 'slide', 'door_glass') else 'garage' if kind == 'garage' else 'open' if kind == 'open' else 'door'
+                c = 'glass' if kind in ('window', 'slide', 'door_glass') else 'garage' if kind == 'garage' else 'open' if kind in ('open', 'pocket') else 'door'   # pocket doors stand open, in the wall
                 polys.append((d - 0.001, c, [(ua, w['y0'] + sill), (ub, w['y0'] + sill), (ub, w['y0'] + head), (ua, w['y0'] + head)]))
     for rf, fs, ridge in roofs:
         for k, face in enumerate(fs):

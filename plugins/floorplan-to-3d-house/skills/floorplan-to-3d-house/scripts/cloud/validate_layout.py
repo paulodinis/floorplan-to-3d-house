@@ -1,10 +1,15 @@
 """Design QA for layout.json, run before showing the 2D plan and again before the 3D build.
 
 Usage (from the project work dir):  python3 validate_layout.py project.json [site3d/layout.json] [--md report.md]
+Fidelity checks (schema v3, section 8): wall thicknesses, room areas and dimensions, door hinge / swing side,
+pocket sliders, outdoor paths, porches and stairs. They are ERRORS in faithful mode (project.json "mode": "faithful"
+or layout meta.mode) and warnings in a redesign.
 Exit code 1 if any ERROR. Thresholds are generic good practice, NOT a building-code check: override them in
 project.json "qa" and always tell the user that local rules (zoning plan, building code) decide.
 """
-import json, math, sys
+import json, math, os, sys
+sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+import fidelity as FD
 
 argv = sys.argv[1:]
 flag_vals = {argv[i + 1] for i, a in enumerate(argv[:-1]) if a == '--md'}
@@ -15,7 +20,8 @@ md_out = sys.argv[sys.argv.index('--md') + 1] if '--md' in sys.argv else None
 Q = dict(setback_min=P.get('setback_min', 3.0), area_limit=P.get('area_limit'), riser_max=0.18, going_min=0.27,
          blondel=(0.60, 0.66), stair_width_min=0.90, door_min=0.70, front_door_min=0.90, garage_door_min=2.40,
          corridor_min=0.90, bedroom_min_area=9.0, bedroom_min_side=2.40, wc_min_area=2.5, landing_min=0.90,
-         headroom_min=2.0, guard_h=1.0, upper_sill_min=0.9)
+         headroom_min=2.0, guard_h=1.0, upper_sill_min=0.9,
+         room_area_tol=0.05, room_area_tol_pct=0.5, dim_tol=0.01, face_tol=0.02, ref_total_tol_pct=1.0, pocket_wall_min=0.10)
 Q.update(P.get('qa', {}))
 ERR, WARN, OK = [], [], []
 
@@ -87,7 +93,7 @@ def kind(name):
     if any(t in n for t in ('bed', 'quarto', 'suite')): return 'bedroom'
     return 'other'
 for r in L.get('rooms', []):
-    x0, z0, x1, z1 = bbox(r['poly']); side = min(x1 - x0, z1 - z0); a = r.get('area') or area(r['poly']); kd = kind(r['name'])
+    x0, z0, x1, z1 = bbox(r['poly']); side = min(x1 - x0, z1 - z0); a = area(r['poly']); kd = kind(r['name'])
     if kd == 'bedroom':
         (ERR if a < Q['bedroom_min_area'] else OK).append(f'{r["name"]}: {a:.1f} m² (min {Q["bedroom_min_area"]})')
         if side < Q['bedroom_min_side']: WARN.append(f'{r["name"]}: narrowest side {side:.2f} m (< {Q["bedroom_min_side"]})')
@@ -170,6 +176,103 @@ for w in L['walls']:
         if low and not any(guarded(cx + sx * -uz * 0.2, cz + sx * ux * 0.2, w['y0'], walls=False) for sx in (1, -1)):   # a railing in front or behind
             WARN.append(f'Upper-floor {o["kind"]} {o["w"]:.2f} m in wall {w.get("tag") or w["a"]}: sill {o.get("sill", 0):.2f} m, no balcony floor or railing (needs ≥ {Q["upper_sill_min"]} m sill or a guard)')
 
+
+# 8) fidelity to the drawing (schema v3)
+FAITHFUL = (P.get('mode') or L.get('meta', {}).get('mode')) == 'faithful'
+FERR = ERR if FAITHFUL else WARN
+meta = L.get('meta', {})
+OK.append('Mode: ' + ('faithful (fidelity checks are errors)' if FAITHFUL else 'redesign (fidelity checks are warnings)'))
+# 8a) wall thickness: every wall uses a thickness measured on the drawing
+wt = meta.get('wall_t')
+if wt:
+    allowed = sorted({float(v) for k, v in wt.items() if not isinstance(v, list)} | {float(x) for v in wt.values() if isinstance(v, list) for x in v})
+    bad = [w for w in L['walls'] if not any(abs(w['t'] - a) <= 0.005 for a in allowed)]
+    for w in bad[:12]: FERR.append(f'Wall {w.get("tag") or [w["a"], w["b"]]}: thickness {w["t"]:.3f} m is not one measured on the drawing {allowed}')
+    if len(bad) > 12: FERR.append(f'... and {len(bad) - 12} more walls with an unmeasured thickness')
+    if not bad: OK.append(f'Wall thickness: all {len(L["walls"])} walls use the measured thicknesses {allowed}')
+elif FAITHFUL:
+    FERR.append('meta.wall_t missing: measure the wall thicknesses on the drawing (scripts/cloud/measure_pdf.py, the cotas) and set e.g. {"ext": 0.35, "int": [0.15]}')
+
+# 8b) rooms: area and dimensions as written on the drawing; edges on wall faces (inside dimensions)
+def face_hit(a, b):
+    """True if segment a-b lies on a wall face (centreline +- t/2) or along an 'open' opening / open edge."""
+    mx, mz = (a[0] + b[0]) / 2, (a[1] + b[1]) / 2; ln = math.dist(a, b)
+    for w in L['walls']:
+        A, U, N, Lw = FD.frame(w)
+        if abs(abs(U[0] * (b[0] - a[0]) + U[1] * (b[1] - a[1])) - ln) > 0.01: continue        # not parallel
+        u = (mx - A[0]) * U[0] + (mz - A[1]) * U[1]; v = (mx - A[0]) * N[0] + (mz - A[1]) * N[1]
+        if -0.02 <= u <= Lw + 0.02 and abs(abs(v) - w['t'] / 2) <= Q['face_tol']: return True
+    return False
+for r in L.get('rooms', []):
+    pa = FD.area(r['poly']); ref = r.get('area_ref'); nm = r['name']
+    x0, z0, x1, z1 = FD.bbox(r['poly'])
+    if r.get('area') is not None and abs(r['area'] - pa) > 0.005:
+        FERR.append(f'{nm}: typed area {r["area"]:.2f} m² ≠ polygon {pa:.2f} m² — the label must come from the geometry (drop "area" or fix the polygon)')
+    if ref is None:
+        if FAITHFUL and not r.get('no_ref'): FERR.append(f'{nm}: no area_ref (area written on the drawing); polygon gives {pa:.2f} m²')
+    else:
+        tol = max(Q['room_area_tol'], ref * Q['room_area_tol_pct'] / 100)
+        (FERR if abs(pa - ref) > tol else OK).append(f'{nm}: polygon {pa:.2f} m² vs drawing {ref:.2f} m² (Δ {pa - ref:+.2f}, tolerance ±{tol:.2f})' +
+            (f' — inside {x1 - x0:.2f} × {z1 - z0:.2f} m: re-read the cotas (wall faces, thickness, recesses)' if abs(pa - ref) > tol else ''))
+    if r.get('dims_ref'):
+        dw, dd = r['dims_ref']; got = sorted((round(x1 - x0, 3), round(z1 - z0, 3))); want = sorted((dw, dd))
+        (FERR if any(abs(g - w_) > Q['dim_tol'] for g, w_ in zip(got, want)) else OK).append(f'{nm}: inside {got[0]:.2f} × {got[1]:.2f} m vs cotas {want[0]:.2f} × {want[1]:.2f} m')
+    off = []
+    for i in range(len(r['poly']) if FAITHFUL else 0):
+        a, b = r['poly'][i - 1], r['poly'][i]
+        if math.dist(a, b) < 0.05 or i in r.get('open_edges', []): continue
+        if not face_hit(a, b): off.append(f'({a[0]:.2f}, {a[1]:.2f})→({b[0]:.2f}, {b[1]:.2f})')
+    if off: FERR.append(f'{nm}: edge(s) {", ".join(off)} not on a wall face — room polygons follow the inside faces (centreline ± t/2); mark open-plan edges with "open_edges" (edge i = poly[i-1]→poly[i])')
+# 8c) doors: hinge jamb and swing side as drawn; pocket sliders fit in a solid stretch of wall
+nd = npk = 0; _guess = []
+for w in L['walls']:
+    _, _, _, Lw = FD.frame(w); tag = w.get('tag') or [w['a'], w['b']]
+    ops = sorted(w.get('ops', []), key=lambda o: o['o'])
+    for o in ops:
+        if o['kind'] in ('door', 'front') or (o['kind'] == 'door_glass' and ('hinge' in o or 'side' in o)):
+            g = FD.door_geom(w, o); nd += 1
+            if not g['ok'] and (FAITHFUL or not g['err'].startswith('missing')): FERR.append(f'{o["kind"]} {o["w"]:.2f} m at o={o["o"]:.2f} in wall {tag}: {g["err"]} (read the arc on the drawing)')
+            elif not g['ok']: _guess.append(o)
+        if o['kind'] in FD.POCKET_KINDS or 'pocket' in o:
+            g = FD.pocket_geom(w, o); npk += 1
+            if not g['ok']: FERR.append(f'{o["kind"]} at o={o["o"]:.2f} in wall {tag}: {g["err"]}'); continue
+            for c0, c1 in g['cavities']:
+                clash = [p for p in ops if p is not o and p['o'] < c1 - 0.01 and p['o'] + p['w'] > c0 + 0.01]
+                if c0 < -0.01 or c1 > Lw + 0.01 or clash:
+                    FERR.append(f'Pocket {o["kind"]} {o["w"]:.2f} m in wall {tag}: the leaf needs {c1 - c0:.2f} m of solid wall at {c0:.2f}–{c1:.2f} m, ' + ('beyond the wall end' if not clash else f'which overlaps the {clash[0]["kind"]} at {clash[0]["o"]:.2f}'))
+            if w['t'] < Q['pocket_wall_min']: FERR.append(f'Pocket {o["kind"]} in wall {tag}: wall {w["t"]:.2f} m is thinner than a pocket frame ({Q["pocket_wall_min"]} m)')
+if _guess: WARN.append(f'{len(_guess)} door(s) without hinge/side: the plan guesses the swing (room side, hinge at the start); set them to fix the swing')
+if nd - len(_guess): OK.append(f'Doors: {nd - len(_guess)} hinged leaves with a hinge jamb and swing side')
+if npk: OK.append(f'Pocket sliders: {npk} checked for wall space')
+# 8d) outdoor elements and the drawing's totals
+for k, st in enumerate(L.get('ext_stairs', [])):
+    d_ = FD.stair_dims(st); nm = st.get('name', f'outdoor stair {k}')
+    if st.get('up') not in FD.COMPASS: FERR.append(f'{nm}: "up" must be n, s, e or w'); continue
+    (ERR if d_['rise'] > Q['riser_max'] + 0.01 else OK).append(f'{nm}: riser {d_["rise"] * 100:.1f} cm (max {Q["riser_max"] * 100:.0f})')
+    (ERR if d_['going'] < Q['going_min'] else OK).append(f'{nm}: going {d_["going"] * 100:.1f} cm (min {Q["going_min"] * 100:.0f})')
+for p in L.get('porches', []):
+    if p.get('area_ref') is not None:
+        pa = FD.area(p['poly']); tol = max(Q['room_area_tol'], p['area_ref'] * Q['room_area_tol_pct'] / 100)
+        (FERR if abs(pa - p['area_ref']) > tol else OK).append(f'Porch "{p.get("name", "")}": {pa:.2f} m² vs drawing {p["area_ref"]:.2f} m²')
+def _sum(of):
+    if of == 'paths': return sum(FD.area(p['poly']) for p in L.get('paths', []))
+    if of == 'porches': return sum(FD.area(p['poly']) for p in L.get('porches', []))
+    if of == 'ext_stairs': return sum((s['rect'][2] - s['rect'][0]) * (s['rect'][3] - s['rect'][1]) for s in L.get('ext_stairs', []))
+    if of == 'blocks': return sum(b['area'] for b in L['blocks'].values())
+    if of.startswith('blocks:'): return sum(L['blocks'][i]['area'] for i in of[7:].split(',') if i in L['blocks'])
+    if of.startswith('zones:'): return sum(FD.area(q) for z in of[6:].split(',') for q in L.get('zones', {}).get(z, []))
+    return None
+for lab, ref in (meta.get('ref_areas') or {}).items():
+    v, of = (ref['value'], ref.get('of')) if isinstance(ref, dict) else (ref, None)
+    got = _sum(of) if of else None
+    if got is None: WARN.append(f'Drawing total "{lab}" {v} m²: no "of" to compare with (paths, porches, ext_stairs, blocks[:ids], zones:<name>)'); continue
+    tol = v * Q['ref_total_tol_pct'] / 100
+    (FERR if abs(got - v) > max(tol, 0.05) else OK).append(f'Drawing total "{lab}": model {got:.2f} m² vs drawing {v:.2f} m² ({of})')
+if FAITHFUL:
+    for key, what in (('paths', 'passeios / paths'), ('porches', 'alpendres / porches'), ('ext_stairs', 'outdoor stairs')):
+        if not L.get(key) and not meta.get('absent', {}).get(key):
+            WARN.append(f'No {what} in the layout: draw every one on the drawing, or set meta.absent.{key} = true if there are none')
+
 # furniture: nothing in a door swing, in front of a low window / sliding door / front door, or blocking an opening
 def _block_at(x, z):
     for b in L.get('blocks', {}).values():
@@ -183,10 +286,12 @@ for w in L['walls']:
     for o in w.get('ops', []):
         s0, e0, k = o['o'], o['o'] + o['w'], o['kind']; mid = s0 + o['w'] / 2
         sides = [sg for sg in (1, -1) if (lambda b: b and not any(k in b['name'].lower() for k in ('alpendre', 'porch', 'terrace', 'terraço')))(_block_at(ax + ux * mid + nx * sg * 0.6, az + uz * mid + nz * sg * 0.6))]
-        if k == 'door': depth, use, what = o['w'], [1 if 1 in sides or not sides else -1], 'in a door swing'
+        g = FD.door_geom(w, o) if k in ('door', 'front') else None
+        if g and g['ok'] and k == 'door': depth, use, what = g['leaf'], [g['side']], 'in a door swing'
+        elif k == 'door': depth, use, what = o['w'], [1 if 1 in sides or not sides else -1], 'in a door swing'
         elif k in ('window', 'slide', 'door_glass', 'front'):
             if o.get('sill', 0) >= 1.4: continue
-            depth, use, what = (1.1, sides or [1], 'in the front-door swing') if k == 'front' else (0.5, sides or [1], 'in front of a ' + ('window' if k == 'window' else 'glazed door'))
+            depth, use, what = (1.1, [g['side']] if g and g['ok'] else sides or [1], 'in the front-door swing') if k == 'front' else (0.5, sides or [1], 'in front of a ' + ('window' if k == 'window' else 'glazed door'))
         elif k == 'open': depth, use, what = 0.6, [1, -1], 'in an opening'
         else: continue
         for sg in use:

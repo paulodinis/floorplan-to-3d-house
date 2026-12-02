@@ -5,6 +5,8 @@ plot boundary, ceded strip, road, dimensioned setbacks, levels, north, scale bar
 Language: PROJECT_JSON=project.json ("lang": en | pt-PT)."""
 import sys, json, math, os
 from PIL import Image, ImageDraw
+sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+import fidelity as FD
 
 L = json.load(open(sys.argv[1])); site = json.load(open(sys.argv[2])); OUT = sys.argv[3]
 DXF = sys.argv[4] if len(sys.argv) > 4 and sys.argv[4] not in ('', '-') else None
@@ -17,26 +19,29 @@ if os.environ.get('PROJECT_JSON'):                      # project.json values wi
     if _p.get('plan_title'): meta['title'] = _p['plan_title']
 _lang = (_p.get('lang') if os.environ.get('PROJECT_JSON') else None) or 'en'
 TX = {'en': dict(up='up', down='down', road='ROAD', ceded='ceded strip', title='Simplified 2D plan — for approval before 3D', cols=('Volume', 'Level', 'Area (m²)'), total='Total', limit='limit',
-                 legend=('exterior wall', 'interior wall', 'window / glazing', 'door (swing) / garage door (dashed)', 'plot boundary', 'setback to boundary', 'setback below minimum', '▽ floor level', 'ceded to public domain'),
+                 legend=('exterior wall', 'interior wall', 'window / glazing', 'door (swing) / garage door (dashed)', 'plot boundary', 'setback to boundary', 'setback below minimum', '▽ floor level', 'ceded to public domain', 'pocket slider (into the wall)', 'path / paving', 'porch', 'outdoor stair (arrow up)'),
+                 differs='drawing', 
                  plot='Plot', disclaimer='Indicative proposal — not for construction or permit', dec='.',
                  grid='Reference grid: {step} m squares — say a cell, e.g. "C4"'),
       'pt-PT': dict(up='sobe', down='desce', road='ESTRADA', ceded='cedência', title='Plano 2D simplificado — para aprovação antes do 3D', cols=('Volume', 'Nível', 'Área (m²)'), total='Total', limit='limite',
-                 legend=('parede exterior', 'parede interior', 'janela / envidraçado', 'porta (arco) / portão (tracejado)', 'limite do terreno', 'afastamento ao limite', 'afastamento abaixo do mínimo', '▽ cota do pavimento', 'cedência ao domínio público'),
+                 legend=('parede exterior', 'parede interior', 'janela / envidraçado', 'porta (arco) / portão (tracejado)', 'limite do terreno', 'afastamento ao limite', 'afastamento abaixo do mínimo', '▽ cota do pavimento', 'cedência ao domínio público', 'correr embutida (para dentro da parede)', 'passeio / lajetas', 'alpendre', 'escada exterior (seta a subir)'),
+                 differs='desenho', 
                  plot='Terreno', disclaimer='Proposta indicativa — sem valor de projeto', dec=',',
                  grid='Grelha de referência: quadrados de {step} m — indica uma célula, ex.: "C4"')}[_lang if _lang in ('en', 'pt-PT') else 'en']
 north = meta.get('north_deg', site.get('meta', {}).get('north_deg', 0.0))
 fmt = lambda v, n=2: f'{v:.{n}f}'.replace('.', TX['dec'])
 
 # ---------- geometry helpers ----------
-def wall_parts(w):
+WALL_ENDS = FD.wall_ends(L)
+def wall_parts(w, ends=(0.0, 0.0)):
     (ax, az), (bx, bz) = w['a'], w['b']; t = w['t']
     Lw = math.hypot(bx - ax, bz - az); ux, uz = (bx - ax) / Lw, (bz - az) / Lw; nx, nz = -uz, ux
     cuts = sorted((o['o'], o['o'] + o['w'], o) for o in w.get('ops', []))
-    spans, cur = [], 0.0
+    spans, cur = [], -ends[0]
     for s, e, o in cuts:
         if s > cur: spans.append((cur, s))
         cur = max(cur, e)
-    if cur < Lw: spans.append((cur, Lw))
+    if cur < Lw + ends[1]: spans.append((cur, Lw + ends[1]))
     pt = lambda s, k: (ax + ux * s + nx * t / 2 * k, az + uz * s + nz * t / 2 * k)
     rect = lambda s, e: [pt(s, 1), pt(e, 1), pt(e, -1), pt(s, -1)]
     return [rect(s, e) for s, e in spans], [(s, e, o, (ax, az), (ux, uz), (nx, nz), t) for s, e, o in cuts]
@@ -64,7 +69,7 @@ def block_at(x, z):
 plot = L['plot']
 xs = [p[0] for p in plot]; zs = [p[1] for p in plot]
 X0, X1, Z0, Z1 = min(xs) - 5, max(xs) + 5, min(zs) - 5, max(zs) + 5
-S = 2400 / (X1 - X0)
+S = max(2400 / (X1 - X0), float(os.environ.get('PLAN_PX_PER_M', '60')))   # >= 60 px per metre so door swings and pockets read
 TABLE_H = 400                                  # 9+ volumes fit with the total row
 W, H = int((X1 - X0) * S), int((Z1 - Z0) * S) + TABLE_H
 im = Image.new('RGB', (W, H), (255, 255, 255)); d = ImageDraw.Draw(im)
@@ -125,24 +130,87 @@ if os.environ.get('PLAN_FURNITURE', '1') != '0':
         d.rectangle([Q(x0, z0), Q(x1, z1)], fill=fill, outline=(140, 135, 125), width=1)
     for c in L.get('plan_cars', []):                                   # plan-only car outlines in garages
         x0, z0, x1, z1 = c; dashed([Q(x0, z0), Q(x1, z0), Q(x1, z1), Q(x0, z1), Q(x0, z0)], (120, 120, 120), 2, 10, 6)
+# outdoor elements (schema v3): paths / paving, porches, outdoor stairs — under the walls
+def paving(poly, fill, line, step=0.5):
+    m = Image.new('L', im.size, 0); ImageDraw.Draw(m).polygon([Q(*p) for p in poly], fill=255)
+    g = Image.new('RGB', im.size, fill); dg = ImageDraw.Draw(g); bx0, bz0, bx1, bz1 = FD.bbox(poly)
+    k = math.floor(bx0 / step) * step
+    while k <= bx1: dg.line([Q(k, bz0), Q(k, bz1)], fill=line, width=1); k += step
+    k = math.floor(bz0 / step) * step
+    while k <= bz1: dg.line([Q(bx0, k), Q(bx1, k)], fill=line, width=1); k += step
+    im.paste(g, (0, 0), m)
+OUTDOOR_LABELS = []
+for p in L.get('paths', []):
+    if int(p.get('storey', 0)) != int(meta.get('storey', p.get('storey', 0))): continue
+    paving(p['poly'], (236, 234, 228), (200, 196, 186)); d.polygon([Q(*q) for q in p['poly']], outline=(150, 145, 135))
+for p in L.get('porches', []):
+    if int(p.get('storey', 0)) != int(meta.get('storey', p.get('storey', 0))): continue
+    paving(p['poly'], (246, 238, 220), (215, 200, 170), 0.6); d.polygon([Q(*q) for q in p['poly']], outline=(150, 120, 80), width=2)
+    OUTDOOR_LABELS.append((p, FD.area(p['poly'])))
+for st in L.get('ext_stairs', []):
+    if int(st.get('storey', 0)) != int(meta.get('storey', st.get('storey', 0))): continue
+    tr = FD.stair_treads(st); x0, z0, x1, z1 = st['rect']
+    d.rectangle([Q(x0, z0), Q(x1, z1)], fill=(236, 234, 228), outline=(80, 80, 80), width=2)
+    for a_, b_, c_, e_, y_ in tr[:-1]:
+        if st['up'] in ('e', 'w'): xx = c_ if st['up'] == 'e' else a_; d.line([Q(xx, z0), Q(xx, z1)], fill=(80, 80, 80), width=2)
+        else: zz = e_ if st['up'] == 's' else b_; d.line([Q(x0, zz), Q(x1, zz)], fill=(80, 80, 80), width=2)
+    v = FD.COMPASS[st['up']]; cxm, czm = (x0 + x1) / 2, (z0 + z1) / 2; hl = (abs(v[0]) * (x1 - x0) + abs(v[1]) * (z1 - z0)) / 2 - 0.15
+    pa, pb = Q(cxm - v[0] * hl, czm - v[1] * hl), Q(cxm + v[0] * hl, czm + v[1] * hl)
+    d.line([pa, pb], fill=(200, 0, 0), width=3); ux_, uy_ = v[0], v[1]
+    d.polygon([pb, (pb[0] - ux_ * 14 - uy_ * 8, pb[1] - uy_ * 14 + ux_ * 8), (pb[0] - ux_ * 14 + uy_ * 8, pb[1] - uy_ * 14 - ux_ * 8)], fill=(200, 0, 0))
+    d.text((pa[0] - ux_ * 6, pa[1] - uy_ * 6 + (0 if ux_ else 0)), TX['up'], fill=(200, 0, 0), font=F_SMALL, anchor='rm' if ux_ > 0 else 'lm' if ux_ < 0 else 'mb' if uy_ > 0 else 'mt')
+
 # walls + openings
 doors = []
-for w in L['walls']:
+for wi, w in enumerate(L['walls']):
     if w.get('tag', '').startswith('C east above') or w.get('y0', 0) > L.get('meta', {}).get('storey_y', 0) + 1.5: continue
-    solid, ops = wall_parts(w)
+    solid, ops = wall_parts(w, WALL_ENDS[wi])
     col = (25, 25, 25) if w['t'] > 0.2 else (70, 70, 70)
     for r in solid: d.polygon([Q(*p) for p in r], fill=col)
     for s, e, o, A, U, N, t in ops:
         k = o['kind']; P_ = lambda u, v: Q(A[0] + U[0] * u + N[0] * v, A[1] + U[1] * u + N[1] * v)
-        if k in ('window', 'slide', 'door_glass'):
+        pk = FD.pocket_geom(w, o) if (k in FD.POCKET_KINDS or 'pocket' in o) else None
+        if pk and pk['ok']:                                  # pocket: the leaf runs into a cavity inside the wall
+            for c0, c1 in pk['cavities']:
+                d.polygon([P_(c0, t / 2 - 0.035), P_(c1, t / 2 - 0.035), P_(c1, -t / 2 + 0.035), P_(c0, -t / 2 + 0.035)], fill=(250, 250, 250))
+                dashed([P_(c0, t / 2 - 0.035), P_(c1, t / 2 - 0.035), P_(c1, -t / 2 + 0.035), P_(c0, -t / 2 + 0.035), P_(c0, t / 2 - 0.035)], (120, 120, 120), 1, 5, 4)
+            glazed = k in ('slide', 'window', 'door_glass'); lc_ = (30, 110, 190) if glazed else (150, 90, 30)
+            if glazed: d.polygon([P_(s, t / 2), P_(e, t / 2), P_(e, -t / 2), P_(s, -t / 2)], fill=(255, 255, 255), outline=lc_)
+            for c0, c1 in pk['cavities']:                    # leaf half out of its pocket, so the direction reads
+                into_e = c0 >= e - 1e-6; L_ = c1 - c0
+                a0, a1 = (c0 - L_ * 0.5, c1 - L_ * 0.05) if into_e else (c0 + L_ * 0.05, c1 + L_ * 0.5)
+                d.line([P_(a0, 0), P_(a1, 0)], fill=lc_, width=4)
+                tip = P_(c0 + L_ * 0.35, 0) if into_e else P_(c1 - L_ * 0.35, 0); bk = P_(c0 + L_ * 0.05, 0) if into_e else P_(c1 - L_ * 0.05, 0)
+                d.line([bk, tip], fill=(200, 0, 0), width=2)
+        elif k in ('window', 'slide', 'door_glass') and not ('hinge' in o or 'side' in o):
             d.polygon([P_(s, t / 2), P_(e, t / 2), P_(e, -t / 2), P_(s, -t / 2)], fill=(255, 255, 255), outline=(30, 110, 190))
             d.line([P_(s, 0), P_(e, 0)], fill=(30, 110, 190), width=2)
         elif k == 'garage':
             dashed([P_(s, 0), P_(e, 0)], (150, 90, 30), 3, 10, 6)
-        elif k in ('door', 'front'):
-            doors.append((s, e, o, A, U, N, t))
-# door leaves + swing arcs (side chosen towards the larger free side: the room side)
-for s, e, o, A, U, N, t in doors:
+        elif k in ('door', 'front', 'door_glass'):
+            doors.append((s, e, o, A, U, N, t, w))
+# door leaves + swing arcs: hinge jamb and swing side from the layout (schema v3, as drawn); without them the side is
+# guessed towards the room and the hinge put at the start of the opening (validate_layout.py warns)
+GUESSED = 0
+for s, e, o, A, U, N, t, w in doors:
+    g = FD.door_geom(w, o); col_ = (30, 110, 190) if o['kind'] == 'door_glass' else (150, 90, 30)
+    if g['ok']:
+        sg = g['side']
+        for hu in g['hinges']:
+            fu = hu + g['leaf'] if abs(hu - s) < 1e-6 else hu - g['leaf']          # free edge when closed
+            hinge = (A[0] + U[0] * hu + N[0] * sg * t / 2, A[1] + U[1] * hu + N[1] * sg * t / 2)
+            leaf = (hinge[0] + N[0] * sg * g['leaf'], hinge[1] + N[1] * sg * g['leaf'])
+            free = (A[0] + U[0] * fu + N[0] * sg * t / 2, A[1] + U[1] * fu + N[1] * sg * t / 2)
+            d.line([Q(*hinge), Q(*leaf)], fill=col_, width=3)
+            a0 = math.degrees(math.atan2(leaf[1] - hinge[1], leaf[0] - hinge[0])); a1 = math.degrees(math.atan2(free[1] - hinge[1], free[0] - hinge[0]))
+            lo, hi = sorted((a0, a1))
+            if hi - lo > 180: lo, hi = hi, lo + 360
+            cx, cy = Q(*hinge); r = g['leaf'] * S
+            d.arc([cx - r, cy - r, cx + r, cy + r], lo, hi, fill=col_, width=2)
+            d.ellipse([cx - 3, cy - 3, cx + 3, cy + 3], fill=col_)                 # hinge dot
+        continue
+    if o['kind'] == 'door_glass': continue
+    GUESSED += 1
     wdt = e - s
     for sg in (1, -1):
         mx, mz = A[0] + U[0] * (s + wdt / 2) + N[0] * sg * 0.6, A[1] + U[1] * (s + wdt / 2) + N[1] * sg * 0.6
@@ -211,7 +279,19 @@ for rm in L['rooms']:
         wbox = max(d.textlength(t, font=f(sz, True)) for t in lines) / 2 + 8
         d.rounded_rectangle([x - wbox, y0 - 4, x + wbox, y0 + (len(lines) + 1) * lh + 4], 6, fill=(255, 255, 255), outline=(160, 160, 160))
     for k, t in enumerate(lines): d.text((x, y0 + k * lh), t, fill=(0, 0, 0), font=f(sz, True), anchor='mt')
-    d.text((x, y0 + len(lines) * lh + 1), f"{fmt(rm['area'])} m²", fill=(60, 60, 60), font=f(min(17, sz), False), anchor='mt')
+    pa = FD.area(poly); ref = rm.get('area_ref'); bad = ref is not None and abs(pa - ref) > max(0.05, ref * 0.005)
+    ya = y0 + len(lines) * lh + 1
+    d.text((x, ya), f"{fmt(pa)} m²", fill=(200, 0, 0) if bad else (60, 60, 60), font=f(min(17, sz), bad), anchor='mt')
+    if bad: d.text((x, ya + 19), f"≠ {fmt(ref)} ({TX['differs']})", fill=(200, 0, 0), font=F_SMALL, anchor='mt')
+    elif os.environ.get('PLAN_DIMS', '1') != '0' and len(poly) == 4:            # inside dimensions, wall face to wall face
+        bx0_, bz0_, bx1_, bz1_ = FD.bbox(poly)
+        dt = f"{fmt(bx1_ - bx0_)} × {fmt(bz1_ - bz0_)}"
+        if d.textlength(dt, font=F_SMALL) <= (bx1_ - bx0_) * S - 8: d.text((x, ya + 19), dt, fill=(110, 110, 110), font=F_SMALL, anchor='mt')
+for p, pa in OUTDOOR_LABELS:
+    bx0_, bz0_, bx1_, bz1_ = FD.bbox(p['poly']); x, y = Q((bx0_ + bx1_) / 2, (bz0_ + bz1_) / 2)
+    ref = p.get('area_ref'); bad = ref is not None and abs(pa - ref) > max(0.05, ref * 0.005)
+    d.text((x, y - 10), p.get('name', ''), fill=(110, 80, 40), font=F_SMALL, anchor='mm', stroke_width=3, stroke_fill=(255, 255, 255))
+    d.text((x, y + 10), f"{fmt(pa)} m²" + (f" ≠ {fmt(ref)}" if bad else ''), fill=(200, 0, 0) if bad else (110, 80, 40), font=F_SMALL, anchor='mm', stroke_width=3, stroke_fill=(255, 255, 255))
 
 # levels per block
 for b in L['blocks'].values():
@@ -278,9 +358,11 @@ d.line([(cols[0], y + 2), (cols[2] + 120, y + 2)], fill=(0, 0, 0), width=1); y +
 d.text((cols[0], y), TX['total'], fill=(0, 0, 0), font=F_ROOM); d.text((cols[2], y), fmt(tot), fill=(0, 0, 0), font=F_ROOM)
 if 'area_limit' in meta: d.text((cols[2] + 110, y), f"({TX['limit']} {fmt(meta['area_limit'], 0)})", fill=(120, 120, 120), font=F_AREA)
 lx = 1150; ly = H - TABLE_H + 70
-legend = list(zip([(25, 25, 25), (70, 70, 70), (30, 110, 190), (150, 90, 30), (210, 0, 0), (0, 90, 170), (220, 60, 0), (190, 0, 120), (150, 160, 200)], TX['legend']))
+legend = list(zip([(25, 25, 25), (70, 70, 70), (30, 110, 190), (150, 90, 30), (210, 0, 0), (0, 90, 170), (220, 60, 0), (190, 0, 120), (150, 160, 200), (120, 120, 120), (222, 218, 208), (240, 228, 205), (200, 0, 0)], TX['legend']))
 for i, (c, t) in enumerate(legend):
-    yy = ly + i * 28; d.rectangle([lx, yy, lx + 26, yy + 16], fill=c); d.text((lx + 38, yy + 8), t, fill=(0, 0, 0), font=F_AREA, anchor='lm')
+    col_i, row_i = divmod(i, 9); xx = lx + col_i * 330 if col_i else lx; yy = ly + row_i * 28
+    if col_i: xx = lx + 560; yy = ly + 92 + row_i * 28
+    d.rectangle([xx, yy, xx + 26, yy + 16], fill=c); d.text((xx + 38, yy + 8), t, fill=(0, 0, 0), font=F_AREA, anchor='lm')
 if meta.get('plot_area'):
     d.text((lx + 560, ly), f"{TX['plot']}: {fmt(meta['plot_area'], 0)} m²", fill=(0, 0, 0), font=F_AREA)
 d.text((lx + 560, ly + 28), TX['disclaimer'], fill=(120, 120, 120), font=F_AREA)
@@ -318,6 +400,7 @@ bx0, bz0 = min(r[0] for r in rb) - 3, min(r[1] for r in rb) - 3; bx1, bz1 = max(
 ck = im.crop((max(0, int(cx0)), max(0, int(cy0)), min(W, int(cx1)), min(H - TABLE_H, int(cy1))))
 ck.thumbnail((1000, 1000)); CHECK = os.path.splitext(OUT)[0] + '.check.png'; ck.save(CHECK)
 print('check', CHECK, ck.size)
+print('doors_guessed', GUESSED)
 print('png', im.size, 'setbacks', [round(s[0], 2) for s in setbacks], 'below_min', [round(s[0], 2) for s in setbacks if s[0] < MIN_SB])
 
 # ---------- add setbacks + north to the plan DXF ----------

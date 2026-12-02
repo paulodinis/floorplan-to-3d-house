@@ -5,7 +5,7 @@ description: >
   "run the design QA", "check setbacks / stairs / room sizes", "regenerate the 2D plan" or types /validate-plan
   on a project made with floorplan-to-3d-house (a work dir with site3d/layout.json and project.json).
 metadata:
-  version: "1.12.2"
+  version: "1.13.0"
 ---
 
 # Validate a house layout and regenerate the 2D approval plan
@@ -26,9 +26,10 @@ Reply in the user's language. Label confidence as [Certain], [Likely] or [Assump
    - overlapping labels;
    - door swings into walls;
    - orange setbacks (below the minimum);
-   - furniture in door swings or in front of low windows (also listed in `qa.md`).
+   - furniture in door swings or in front of low windows (also listed in `qa.md`);
+   - faithful mode (`"mode": "faithful"`): each door on its drawn hinge and side, pocket sliders with their cavity, passeios / alpendres / outdoor stairs present, room areas not red ("≠ drawing").
 6. **Deliver** the PNG, the DXF and `qa.md`. Summarise in 3–6 lines:
-   - errors first, each phrased as a decision for the user (move, accept, ask the architect);
+   - errors first, each phrased as a decision for the user (move, accept, ask the architect). Fidelity errors (area vs drawing, hinge/side, pocket, thickness, totals) are fixed in the layout from the drawing, not accepted; an area that still differs after re-reading the cotas is an inconsistency in the drawing: name it;
    - then warnings;
    - then one line with the totals: floor area vs cap, smallest setback.
 7. **Thresholds:** they can be changed in `project.json` under `"qa"` (see `<FT>/references/qa-checklist.md`). Change them only when the user gives a local rule; say so in the summary.

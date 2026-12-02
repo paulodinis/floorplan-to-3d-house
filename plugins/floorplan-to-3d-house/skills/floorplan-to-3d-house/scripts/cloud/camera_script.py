@@ -181,6 +181,7 @@ def floor_y(p):
     c = [f for f in floors if inside(p, f['poly'])]
     return min(c, key=lambda f: area(f['poly']))['y'] if c else None
 
+sys.path.insert(0, os.path.dirname(os.path.abspath(__file__))); import fidelity as _FD
 # openings: centre, along-wall unit vector, normal, half width, kind, rooms on each side
 OPS, WALLS = [], []
 for w in L['walls']:
@@ -194,8 +195,8 @@ for w in L['walls']:
         cur = max(cur, e)
         c = (ax + d[0] * (s + e) / 2, az + d[1] * (s + e) / 2); off = t / 2 + 0.45
         r1, r2 = room_at((c[0] + n[0] * off, c[1] + n[1] * off)), room_at((c[0] - n[0] * off, c[1] - n[1] * off))
-        OPS.append(dict(c=c, a=(ax + d[0] * s, az + d[1] * s), b=(ax + d[0] * e, az + d[1] * e), n=n, t=t, w=o['w'], kind=o['kind'],
-                        y0=w.get('y0', 0.0), r=(r1, r2), sill=o.get('sill', 0)))
+        OPS.append(dict(c=c, a=(ax + d[0] * s, az + d[1] * s), b=(ax + d[0] * e, az + d[1] * e), n=n, t=t, w=o['w'], kind=o['kind'] if o['kind'] != 'pocket' else 'open',
+                        y0=w.get('y0', 0.0), r=(r1, r2), sill=o.get('sill', 0), real=_FD.door_world(w, o)))
     if cur < lw: WALLS.append(((ax + d[0] * cur, az + d[1] * cur), (bx, bz), t))
 # rooms sharing a boundary with no wall on it (open plan: hall <-> corridor) get a virtual opening
 def _walled(m): return any(seg_d(m, a_, b_) < t_ / 2 + 0.06 for a_, b_, t_ in WALLS) and not any(seg_d(m, o['a'], o['b']) < 0.1 for o in OPS)
@@ -476,7 +477,9 @@ DOORS, seen = [], set()
 for si, u, op, tow in doors:
     if id(op) in seen: continue
     seen.add(id(op)); fr = max(1, int(round((starts[si] + segs[si][0] * u - 1.2) * FPS)))
-    DOORS.append(dict(x=round(op['c'][0], 3), z=round(op['c'][1], 3), y0=op['y0'], w=op['w'], kind=op['kind'], frame=fr, toward=[round(v, 3) for v in tow]))
+    rl = op.get('real')                 # real hinge + swing side from the layout (schema v3)
+    DOORS.append(dict(x=round(op['c'][0], 3), z=round(op['c'][1], 3), y0=op['y0'], w=op['w'], kind=op['kind'], frame=fr, toward=rl['toward'] if rl else [round(v, 3) for v in tow],
+                      **(dict(hinge=rl['hinges'][0], hinges=rl['hinges'], leaves=rl['leaves']) if rl else {})))
 STOPS = []
 for si, lab in labels:
     if si >= len(segs): continue

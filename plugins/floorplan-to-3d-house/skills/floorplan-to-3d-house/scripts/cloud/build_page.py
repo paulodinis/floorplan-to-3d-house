@@ -15,6 +15,9 @@ export = '--export' in sys.argv
 P = json.load(open(proj_path, encoding='utf-8'))
 site = json.load(open('site3d/site.json', encoding='utf-8'))
 lay = json.load(open('site3d/layout.json', encoding='utf-8'))
+sys.path.insert(0, HERE); import fidelity as FD
+lay = FD.expand(lay)                                       # paths, porches, outdoor stairs -> slabs (page, GLB, Blender)
+for w_, e_ in zip(lay['walls'], FD.wall_ends(lay)): w_['ends'] = list(e_)   # close L corners (full wall thickness)
 I18N = json.load(open(os.path.join(WEB, 'i18n.json'), encoding='utf-8'))
 lang = P.get('lang', 'en')
 S = dict(I18N['en']); S.update(I18N.get(lang, {})); S.update(P.get('ui', {}))
